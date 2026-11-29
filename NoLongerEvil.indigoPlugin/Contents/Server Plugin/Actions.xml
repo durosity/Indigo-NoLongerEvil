@@ -19,13 +19,13 @@
 		<CallbackMethod>actionSetEcoTemps</CallbackMethod>
 		<ConfigUI>
 			<Field id="help" type="label" fontSize="small">
-				<Label>Self-hosted and embedded connections only. Leave a field blank to keep its current value. Celsius.</Label>
+				<Label>Self-hosted and embedded connections only. Leave a field blank to keep its current value. In the thermostat device's temperature unit.</Label>
 			</Field>
 			<Field id="ecoLow" type="textfield">
-				<Label>Eco heat-to (low) °C:</Label>
+				<Label>Eco heat-to (low):</Label>
 			</Field>
 			<Field id="ecoHigh" type="textfield">
-				<Label>Eco cool-to (high) °C:</Label>
+				<Label>Eco cool-to (high):</Label>
 			</Field>
 		</ConfigUI>
 	</Action>
@@ -34,13 +34,13 @@
 		<CallbackMethod>actionSetRange</CallbackMethod>
 		<ConfigUI>
 			<Field id="help" type="label" fontSize="small">
-				<Label>Only for systems that can both heat and cool. Celsius.</Label>
+				<Label>Only for systems that can both heat and cool. In the thermostat device's temperature unit.</Label>
 			</Field>
-			<Field id="rangeLow" type="textfield" defaultValue="19">
-				<Label>Low °C:</Label>
+			<Field id="rangeLow" type="textfield" defaultValue="">
+				<Label>Low:</Label>
 			</Field>
-			<Field id="rangeHigh" type="textfield" defaultValue="24">
-				<Label>High °C:</Label>
+			<Field id="rangeHigh" type="textfield" defaultValue="">
+				<Label>High:</Label>
 			</Field>
 		</ConfigUI>
 	</Action>

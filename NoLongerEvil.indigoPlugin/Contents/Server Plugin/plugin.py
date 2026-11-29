@@ -31,7 +31,10 @@ CONN_TYPE = "nleConnection"
 TSTAT_TYPE = "nestThermostat"
 HOSTED_MAX_POLLS_PER_MIN = 12  # of the 18 we allow ourselves; the rest is for commands
 HOT_WATER_KNOWN = {"has_hot_water_control", "hot_water_mode", "hot_water_boost_time_to_end",
-                   "hot_water_away_enabled", "hot_water_temperature", "hot_water_active"}
+                   "hot_water_away_enabled", "hot_water_temperature", "hot_water_active",
+                   # seen on a real (US, non-Heat Link) Gen 2, Nov 2026
+                   "has_hot_water_temperature", "heat_link_connection",
+                   "hot_water_away_active", "hot_water_boiling_state"}
 CAPTURE_HINT = ("Plugins → NoLongerEvil Nest → Start Heat Link / Hot Water Capture, then "
                 "submit the report as a GitHub issue")
 
@@ -61,8 +64,32 @@ def _lan_ip():
         return ""
 
 
-def _temp_ui(value):
-    return "" if value is None else f"{float(value):.1f} °C"
+def _temp_ui(value, unit="C"):
+    """value is already in the display unit."""
+    return "" if value is None else f"{float(value):.1f} °{unit}"
+
+
+# The Nest protocol is always Celsius; these convert at the Indigo boundary.
+def to_display(celsius, unit):
+    if celsius is None:
+        return None
+    c = float(celsius)
+    return round(c * 9 / 5 + 32, 1) if unit == "F" else round(c, 1)
+
+
+def from_display(value, unit):
+    v = float(value)
+    return round((v - 32) * 5 / 9, 5) if unit == "F" else v
+
+
+def round_setpoint(value, unit):
+    """Nest steps: 0.5 °C, or whole degrees in °F."""
+    return float(round(float(value))) if unit == "F" else _round_half(value)
+
+
+# States that only exist while their Indigo capability prop is on
+CAP_STATES = {"setpointCool": "SupportsCoolSetpoint", "hvacFanMode": "SupportsHvacFanMode",
+              "setpointHeat": "SupportsHeatSetpoint"}
 
 
 class Conn:
@@ -393,6 +420,32 @@ class Plugin(indigo.PluginBase):
         return conn_id, props.get("serial", "")
 
     # ------------------------------------------------- state mapping
+    @staticmethod
+    def _unit(dev, st=None):
+        """°C or °F for this device: its own setting, or "auto" to follow the
+        display scale set on the thermostat itself. None while "auto" and the
+        thermostat hasn't reported yet."""
+        choice = dev.pluginProps.get("temperatureUnits", "auto")
+        if choice in ("C", "F"):
+            return choice
+        if st is not None:
+            scale = str(st.get("temperature_scale") or "").upper()
+            return scale if scale in ("C", "F") else "C"
+        return dev.states.get("temperatureUnit") or None
+
+    def _command_unit(self, dev):
+        """The unit typed temperatures are in, or None (logged) if unknown.
+
+        Guessing here is dangerous: 70 meant as °F but sent as °C is a
+        sauna, so refuse until the thermostat has told us its scale."""
+        unit = self._unit(dev)
+        if unit is None:
+            self.logger.error(
+                f'"{dev.name}": not sent - the thermostat hasn\'t reported its temperature '
+                "unit yet. Wait for it to connect, or pick °C or °F in the device settings."
+            )
+        return unit
+
     def _update_tstat(self, dev, st):
         if not st:
             if dev.states.get("online") is not False:
@@ -401,7 +454,8 @@ class Plugin(indigo.PluginBase):
             dev.setErrorStateOnServer("not found")
             return
 
-        self._sync_capabilities(dev, st.get("capabilities") or {})
+        props = self._sync_capabilities(dev, st.get("capabilities") or {})
+        unit = self._unit(dev, st)
         mode = (st.get("mode") or "").lower()
         hvac = st.get("hvac") or {}
         target = st.get("target_temperature")
@@ -432,20 +486,27 @@ class Plugin(indigo.PluginBase):
         def put(key, value, ui=None):
             if value is None:
                 return
+            if key in CAP_STATES and not props.get(CAP_STATES[key], key == "setpointHeat"):
+                return
             if dev.states.get(key) != value:
                 item = {"key": key, "value": value}
                 if ui is not None:
                     item["uiValue"] = ui
                 updates.append(item)
 
-        cur = st.get("current_temperature")
-        put("temperatureInput1", round(float(cur), 1) if cur is not None else None, _temp_ui(cur))
+        def temp(key, celsius, setpoint=False):
+            if celsius is not None:
+                v = to_display(celsius, unit)
+                if setpoint and unit == "F":
+                    v = float(round(v))  # Nest shows °F setpoints in whole degrees
+                put(key, v, _temp_ui(v, unit))
+
+        put("temperatureUnit", unit)
+        temp("temperatureInput1", st.get("current_temperature"))
         if st.get("humidity") is not None:
             put("humidityInput1", float(st["humidity"]), f"{float(st['humidity']):.0f}%")
-        if heat_sp is not None:
-            put("setpointHeat", float(heat_sp), _temp_ui(heat_sp))
-        if cool_sp is not None:
-            put("setpointCool", float(cool_sp), _temp_ui(cool_sp))
+        temp("setpointHeat", heat_sp, setpoint=True)
+        temp("setpointCool", cool_sp, setpoint=True)
         if hvac_mode is not None:
             put("hvacOperationMode", hvac_mode)
         heating = bool(hvac.get("heater") or hvac.get("aux_heat") or hvac.get("emer_heat"))
@@ -467,23 +528,18 @@ class Plugin(indigo.PluginBase):
         put("heatingActive", heating)
         put("ecoActive", eco_active)
         put("ecoMode", str(eco_mode or ""))
-        if eco.get("low") is not None:
-            put("ecoTempLow", float(eco["low"]), _temp_ui(eco["low"]))
-        if eco.get("high") is not None:
-            put("ecoTempHigh", float(eco["high"]), _temp_ui(eco["high"]))
-        if target is not None:
-            put("targetTemp", float(target), _temp_ui(target))
+        temp("ecoTempLow", eco.get("low"), setpoint=True)
+        temp("ecoTempHigh", eco.get("high"), setpoint=True)
+        temp("targetTemp", target, setpoint=True)
         put("timeToTarget", self._ttt(st.get("time_to_target")))
         put("leaf", bool(st.get("has_leaf")))
         if st.get("learning_mode") is not None:
             put("learningMode", bool(st["learning_mode"]))
-        if st.get("backplate_temperature") is not None:
-            put("backplateTemp", float(st["backplate_temperature"]),
-                _temp_ui(st["backplate_temperature"]))
+        temp("backplateTemp", st.get("backplate_temperature"))
         put("firmware", str(st.get("software_version") or ""))
         put("ipAddress", str(st.get("local_ip") or ""))
         put("macAddress", str(st.get("mac_address") or ""))
-        self._map_hot_water(dev, st.get("hot_water"), put)
+        self._map_hot_water(dev, st.get("hot_water"), put, unit)
 
         if updates:
             updates.append({"key": "lastUpdate", "value": _now_str()})
@@ -515,7 +571,7 @@ class Plugin(indigo.PluginBase):
         end = datetime.fromtimestamp(time.time() + value)
         return f"{int(value // 60)} min (at {end:%H:%M})"
 
-    def _map_hot_water(self, dev, hw, put):
+    def _map_hot_water(self, dev, hw, put, unit="C"):
         """Hot water states from the documented Heat Link fields.
 
         hw is None when the connection can't see raw buckets (Docker without
@@ -525,8 +581,12 @@ class Plugin(indigo.PluginBase):
             if dev.states.get("hotWaterSupported"):
                 put("hotWaterSupported", False)
             return
-        supported = bool(hw.get("has_hot_water_control")) or any(
-            k != "has_hot_water_control" for k in hw)
+        # Non-Heat Link thermostats still send hot water fields (all off), so
+        # trust the flag when it's there; field presence is only a fallback.
+        if "has_hot_water_control" in hw:
+            supported = bool(hw["has_hot_water_control"])
+        else:
+            supported = any(k.startswith("hot_water_") for k in hw)
         put("hotWaterSupported", supported)
         put("hotWaterFields", ", ".join(sorted(hw)))
         if hw.get("hot_water_mode") is not None:
@@ -537,8 +597,8 @@ class Plugin(indigo.PluginBase):
             put("hotWaterAwayEnabled", str(hw["hot_water_away_enabled"]).lower())
         if hw.get("hot_water_temperature") is not None:
             try:
-                temp = float(hw["hot_water_temperature"])
-                put("hotWaterTemp", temp, _temp_ui(temp))
+                temp = to_display(hw["hot_water_temperature"], unit)
+                put("hotWaterTemp", temp, _temp_ui(temp, unit))
             except (TypeError, ValueError):
                 pass
         if "hot_water_boost_time_to_end" in hw:
@@ -560,7 +620,7 @@ class Plugin(indigo.PluginBase):
                 f'"{dev.name}": hot water control detected. Heat Link support is still '
                 f"experimental - you can help finish it: {CAPTURE_HINT}."
             )
-        for field in sorted(set(hw) - HOT_WATER_KNOWN):
+        for field in sorted(set(hw) - HOT_WATER_KNOWN) if supported else ():
             if (dev.id, field) not in self._hw_noted:
                 self._hw_noted.add((dev.id, field))
                 self.logger.info(
@@ -569,20 +629,24 @@ class Plugin(indigo.PluginBase):
                 )
 
     def _sync_capabilities(self, dev, caps):
+        """Returns the props as they now stand.
+
+        The heat setpoint stays on whatever can_heat says: a Nest that isn't
+        wired to a boiler yet reports can_heat false but still has a target
+        temperature, and dropping the state made Indigo reject updates.
+        """
         props = dev.pluginProps
         want_cool = bool(caps.get("can_cool", False))
         want_fan = bool(caps.get("has_fan", False))
-        want_heat = bool(caps.get("can_heat", True))
         if (bool(props.get("SupportsCoolSetpoint")) != want_cool
                 or bool(props.get("SupportsHvacFanMode")) != want_fan
-                or bool(props.get("SupportsHeatSetpoint", True)) != want_heat):
+                or not props.get("SupportsHeatSetpoint", True)):
             props["SupportsCoolSetpoint"] = want_cool
             props["SupportsHvacFanMode"] = want_fan
-            props["SupportsHeatSetpoint"] = want_heat
+            props["SupportsHeatSetpoint"] = True
             dev.replacePluginPropsOnServer(props)
-            self.logger.info(
-                f'"{dev.name}": capabilities - heat {want_heat}, cool {want_cool}, fan {want_fan}'
-            )
+            self.logger.info(f'"{dev.name}": capabilities - cool {want_cool}, fan {want_fan}')
+        return props
 
     # ---------------------------------------------------------- commands
     def _target(self, dev):
@@ -632,38 +696,48 @@ class Plugin(indigo.PluginBase):
                        optimistic=[{"key": "hvacOperationMode", "value": action.actionMode}])
 
         elif ta in (T.SetHeatSetpoint, T.IncreaseHeatSetpoint, T.DecreaseHeatSetpoint):
-            current = float(dev.states.get("setpointHeat", 20) or 20)
+            unit = self._command_unit(dev)
+            if unit is None:
+                return
+            current = float(dev.states.get("setpointHeat") or (68 if unit == "F" else 20))
             if ta == T.SetHeatSetpoint:
                 new = action.actionValue
             elif ta == T.IncreaseHeatSetpoint:
                 new = current + action.actionValue
             else:
                 new = current - action.actionValue
-            new = _round_half(new)
+            new = round_setpoint(new, unit)
+            new_c = from_display(new, unit)
             if mode == "range":
-                high = float(dev.states.get("setpointCool", new + 3))
-                func = lambda c, s: c.set_range(s, new, high)  # noqa: E731
+                high_c = from_display(dev.states.get("setpointCool") or new + 3, unit)
+                func = lambda c, s: c.set_range(s, new_c, high_c)  # noqa: E731
             else:
-                func = lambda c, s: c.set_heat_setpoint(s, new)  # noqa: E731
-            self._send(dev, f"heat setpoint {new:.1f} °C", func,
-                       optimistic=[{"key": "setpointHeat", "value": new, "uiValue": _temp_ui(new)}])
+                func = lambda c, s: c.set_heat_setpoint(s, new_c)  # noqa: E731
+            self._send(dev, f"heat setpoint {_temp_ui(new, unit)}", func,
+                       optimistic=[{"key": "setpointHeat", "value": new,
+                                    "uiValue": _temp_ui(new, unit)}])
 
         elif ta in (T.SetCoolSetpoint, T.IncreaseCoolSetpoint, T.DecreaseCoolSetpoint):
-            current = float(dev.states.get("setpointCool", 24) or 24)
+            unit = self._command_unit(dev)
+            if unit is None:
+                return
+            current = float(dev.states.get("setpointCool") or (76 if unit == "F" else 24))
             if ta == T.SetCoolSetpoint:
                 new = action.actionValue
             elif ta == T.IncreaseCoolSetpoint:
                 new = current + action.actionValue
             else:
                 new = current - action.actionValue
-            new = _round_half(new)
+            new = round_setpoint(new, unit)
+            new_c = from_display(new, unit)
             if mode == "range":
-                low = float(dev.states.get("setpointHeat", new - 3))
-                func = lambda c, s: c.set_range(s, low, new)  # noqa: E731
+                low_c = from_display(dev.states.get("setpointHeat") or new - 3, unit)
+                func = lambda c, s: c.set_range(s, low_c, new_c)  # noqa: E731
             else:
-                func = lambda c, s: c.set_cool_setpoint(s, new)  # noqa: E731
-            self._send(dev, f"cool setpoint {new:.1f} °C", func,
-                       optimistic=[{"key": "setpointCool", "value": new, "uiValue": _temp_ui(new)}])
+                func = lambda c, s: c.set_cool_setpoint(s, new_c)  # noqa: E731
+            self._send(dev, f"cool setpoint {_temp_ui(new, unit)}", func,
+                       optimistic=[{"key": "setpointCool", "value": new,
+                                    "uiValue": _temp_ui(new, unit)}])
 
         elif ta == T.SetFanMode:
             value = "on" if action.actionMode == indigo.kFanMode.AlwaysOn else "auto"
@@ -699,9 +773,13 @@ class Plugin(indigo.PluginBase):
                    optimistic=[{"key": "ecoActive", "value": on}])
 
     def actionSetEcoTemps(self, action, dev):
+        unit = self._command_unit(dev)
+        if unit is None:
+            return
+
         def num(key):
             raw = str(action.props.get(key, "")).strip()
-            return _round_half(raw) if raw else None
+            return round_setpoint(raw, unit) if raw else None
 
         try:
             low, high = num("ecoLow"), num("ecoHigh")
@@ -712,21 +790,28 @@ class Plugin(indigo.PluginBase):
             self.logger.warning(f'"{dev.name}": no eco temperatures given')
             return
         desc = "eco temps " + ", ".join(
-            p for p in (f"low {low}" if low is not None else "",
-                        f"high {high}" if high is not None else "") if p)
-        self._send(dev, desc, lambda c, s: c.set_eco_temps(s, low, high))
+            p for p in (f"low {_temp_ui(low, unit)}" if low is not None else "",
+                        f"high {_temp_ui(high, unit)}" if high is not None else "") if p)
+        low_c = from_display(low, unit) if low is not None else None
+        high_c = from_display(high, unit) if high is not None else None
+        self._send(dev, desc, lambda c, s: c.set_eco_temps(s, low_c, high_c))
 
     def actionSetRange(self, action, dev):
+        unit = self._command_unit(dev)
+        if unit is None:
+            return
         try:
-            low = _round_half(action.props.get("rangeLow"))
-            high = _round_half(action.props.get("rangeHigh"))
+            low = round_setpoint(action.props.get("rangeLow"), unit)
+            high = round_setpoint(action.props.get("rangeHigh"), unit)
         except (TypeError, ValueError):
             self.logger.error(f'"{dev.name}": range values must be numbers')
             return
         if low >= high:
             self.logger.error(f'"{dev.name}": low must be below high')
             return
-        self._send(dev, f"range {low}-{high} °C", lambda c, s: c.set_range(s, low, high))
+        low_c, high_c = from_display(low, unit), from_display(high, unit)
+        self._send(dev, f"range {_temp_ui(low, unit)}-{_temp_ui(high, unit)}",
+                   lambda c, s: c.set_range(s, low_c, high_c))
 
     def actionSetFanTimer(self, action, dev):
         try:

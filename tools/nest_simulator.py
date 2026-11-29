@@ -19,6 +19,7 @@ Usage:
     python3 nest_simulator.py --server http://192.168.1.50:9543
     python3 nest_simulator.py --server http://192.168.1.50:8000 --serial 02AA01AB01234599 --name Landing
     python3 nest_simulator.py --server http://127.0.0.1:9543 --heat-link
+    python3 nest_simulator.py --server http://127.0.0.1:9543 --fahrenheit --unwired
 
 Needs only `requests`. Ctrl-C to stop. Several copies with different
 serials can run at once.
@@ -34,7 +35,8 @@ import requests
 
 
 class FakeNest:
-    def __init__(self, server, serial, name, tick, heat_link=False):
+    def __init__(self, server, serial, name, tick, heat_link=False, fahrenheit=False,
+                 unwired=False):
         self.server = server.rstrip("/")
         self.serial = serial
         self.tick = tick
@@ -63,6 +65,19 @@ class FakeNest:
             "leaf": False,
             "where_id": "",
         }
+        if fahrenheit:
+            self.device["temperature_scale"] = "F"
+            self.device["away_temperature_low"] = 4.44444   # 40 F, as a real US unit
+            self.device["away_temperature_high"] = 24.44444  # 76 F
+        self.unwired = unwired
+        if unwired:
+            # Like a real Gen 2 on the bench: power only, no heating wires (E25),
+            # and the hot water fields a non-Heat Link unit still sends.
+            self.device.update({"can_heat": False, "error_code": "E25", "wiring_error": "E25",
+                                "hvac_pins": "C,Rh", "has_hot_water_control": False,
+                                "has_hot_water_temperature": False, "heat_link_connection": 0,
+                                "hot_water_active": False, "hot_water_away_active": False,
+                                "hot_water_away_enabled": True, "hot_water_boiling_state": True})
         self.heat_link = heat_link
         if heat_link:
             self.device.update({
@@ -86,6 +101,8 @@ class FakeNest:
             "can_cool": False,
             "has_fan": False,
         }
+        if unwired:
+            self.shared["can_heat"] = False
         self.eco = False
         self.stop = threading.Event()
 
@@ -174,7 +191,8 @@ class FakeNest:
         while not self.stop.wait(self.tick):
             with self.lock:
                 cur = self.shared["current_temperature"]
-                heating = (self.shared["target_temperature_type"] in ("heat", "range")
+                heating = (not self.unwired
+                           and self.shared["target_temperature_type"] in ("heat", "range")
                            and cur < self.effective_target() - 0.2)
                 if heating:
                     cur += 0.1
@@ -228,8 +246,12 @@ def main():
     p.add_argument("--name", default="Hallway (simulated)")
     p.add_argument("--tick", type=float, default=10.0, help="seconds per physics step")
     p.add_argument("--heat-link", action="store_true", help="add UK/EU Heat Link hot water fields")
+    p.add_argument("--fahrenheit", action="store_true", help="thermostat display set to °F")
+    p.add_argument("--unwired", action="store_true",
+                   help="bench unit: no heating wires (can_heat false, E25), US hot water fields")
     a = p.parse_args()
-    nest = FakeNest(a.server, a.serial, a.name, a.tick, heat_link=a.heat_link)
+    nest = FakeNest(a.server, a.serial, a.name, a.tick, heat_link=a.heat_link,
+                    fahrenheit=a.fahrenheit, unwired=a.unwired)
     try:
         nest.run()
     except KeyboardInterrupt:

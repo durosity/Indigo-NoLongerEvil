@@ -1,5 +1,20 @@
 # Changelog
 
+Versions use the date format YYYY.MM.DD.NNN from here on.
+
+## 2026.11.29.001
+- °C / °F per thermostat device: same as the thermostat's display (default), Celsius or
+  Fahrenheit. Converts all temperature states, setpoints and the eco temperature and
+  range actions. °F setpoints step in whole degrees. New `temperatureUnit` state. (#2)
+- Temperature commands are refused, not guessed, until a thermostat set to follow its
+  display has reported its unit
+- Fix: "state key setpointHeat not defined" errors. A thermostat not wired to heating
+  reports `can_heat: false`, which removed the heat setpoint. It now always stays.
+- Fix: thermostats without a Heat Link were shown as having hot water control and asked
+  for a capture. `has_hot_water_control` is now trusted, and four more fields seen on a
+  real Gen 2 are recognised.
+- Simulator: `--fahrenheit` and `--unwired` modes
+
 ## 0.2.0
 - Hot water / Heat Link states (experimental, from the NLE protocol docs): control detected,
   mode, boost active and end time, temperature, eco behaviour, raw fields reported

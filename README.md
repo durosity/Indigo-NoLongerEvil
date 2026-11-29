@@ -4,8 +4,9 @@ Control Nest Learning Thermostats (Gen 1 and Gen 2) that have been flashed with
 [NoLongerEvil](https://github.com/codykociemba/NoLongerEvil-Thermostat) firmware, from
 [Indigo](https://www.indigodomo.com).
 
-**Status: v0.2.0 prototype.** Built and tested against the real NoLongerEvil server code
-with a simulated thermostat. Not yet tested with a physical thermostat.
+**Status: prototype.** Built and tested against the real NoLongerEvil server code with a
+simulated thermostat, and now running on at least one real Gen 2 (thanks to the user in
+issue #2!).
 
 > **Got a UK/EU Nest with a Heat Link?** Please help finish hot water support. Run
 > **Plugins → NoLongerEvil Nest → Start Heat Link / Hot Water Capture** and submit the
@@ -37,8 +38,15 @@ thermostat controls, control pages and HomeKit bridges. It provides the followin
 - **Menu:** list thermostats on all connections, log diagnostics (full status plus raw Nest
   buckets where the connection can see them), Heat Link capture, refresh all, and toggle debug.
 
-Capabilities (heat, cool, fan) are read from the thermostat, so a UK heat-only setup won't
-show cooling or fan controls.
+Capabilities (cool, fan) are read from the thermostat, so a UK heat-only setup won't show
+cooling or fan controls.
+
+**°C or °F:** each thermostat device has a *Temperatures in* setting. The default is the
+same unit as the thermostat's own display; you can also force °C or °F. All temperature
+states, setpoints and action values use that unit. In °F, setpoints step in whole degrees
+as they do on the thermostat; in °C they step in 0.5°. The `temperatureUnit` state shows
+the unit in use. Until a thermostat on "same as display" has reported in, commands with a
+temperature are refused rather than guessed.
 
 ## Setup
 
@@ -103,7 +111,9 @@ python3 tools/nest_simulator.py --server http://127.0.0.1:8000
 # a second thermostat
 python3 tools/nest_simulator.py --server http://127.0.0.1:9543 --serial 02AA01AB01234599 --name Landing
 ```
-Add `--heat-link` to include the documented hot water fields. It also adds one made-up
+Add `--fahrenheit` for a thermostat displaying °F, and `--unwired` to mimic a unit on the
+bench, with power only, wiring error E25, `can_heat` false and a non-Heat Link unit's hot
+water fields. Add `--heat-link` to include the documented hot water fields. It also adds one made-up
 "undocumented" field and obeys hot water boosts, so you can try the hot water states, the
 boost action and a full capture.
 

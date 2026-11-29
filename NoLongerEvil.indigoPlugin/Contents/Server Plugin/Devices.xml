@@ -133,6 +133,14 @@
 				<Title>Refresh List</Title>
 				<CallbackMethod>configChanged</CallbackMethod>
 			</Field>
+			<Field id="temperatureUnits" type="menu" defaultValue="auto">
+				<Label>Temperatures in:</Label>
+				<List>
+					<Option value="auto">Same as the thermostat's display</Option>
+					<Option value="C">Celsius (°C)</Option>
+					<Option value="F">Fahrenheit (°F)</Option>
+				</List>
+			</Field>
 			<Field id="serialHelp" type="label" fontSize="small">
 				<Label>A thermostat appears here once it has connected to the server at least once (reboot it after flashing). Save the connection device first.</Label>
 			</Field>
@@ -147,6 +155,11 @@
 			<Field id="ShowCoolHeatEquipmentStateUI" type="checkbox" hidden="true" defaultValue="true"/>
 		</ConfigUI>
 		<States>
+			<State id="temperatureUnit">
+				<ValueType>String</ValueType>
+				<TriggerLabel>Temperature unit (C/F)</TriggerLabel>
+				<ControlPageLabel>Temperature unit (C/F)</ControlPageLabel>
+			</State>
 			<State id="thermostatName">
 				<ValueType>String</ValueType>
 				<TriggerLabel>Name on thermostat</TriggerLabel>
