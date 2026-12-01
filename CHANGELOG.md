@@ -2,6 +2,13 @@
 
 Versions use the date format YYYY.MM.DD.NNN from here on.
 
+## 2026.12.01.001
+- Fix: "event stream lost (ConnectionError); retry in 2s" warnings every 10 minutes on
+  self-hosted and embedded connections. When the server has nothing to report for 10
+  minutes, the plugin reconnects the event stream. `requests` reports that idle timeout
+  as a ConnectionError rather than a ReadTimeout, so it was logged as a failure. It's now
+  a silent reconnect (debug log only). Real connection failures still warn and back off.
+
 ## 2026.11.29.001
 - °C / °F per thermostat device: same as the thermostat's display (default), Celsius or
   Fahrenheit. Converts all temperature states, setpoints and the eco temperature and

@@ -36,6 +36,33 @@ def _find_socket(resp):
     return None
 
 
+def _is_idle_timeout(exc):
+    """True when a streaming read timed out.
+
+    requests only raises ReadTimeout while connecting; a timeout while
+    iterating a streamed body is re-raised as ConnectionError wrapping
+    urllib3's ReadTimeoutError. That's the normal "nothing happened for
+    SSE_IDLE_TIMEOUT seconds" case, not a lost connection.
+    """
+    if isinstance(exc, requests.exceptions.ReadTimeout):
+        return True
+    if not isinstance(exc, requests.exceptions.ConnectionError):
+        return False
+    try:
+        from urllib3.exceptions import ReadTimeoutError
+    except ImportError:  # pragma: no cover
+        ReadTimeoutError = ()
+    seen = set()
+    cur = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        if ReadTimeoutError and isinstance(cur, ReadTimeoutError):
+            return True
+        nxt = [a for a in getattr(cur, "args", ()) if isinstance(a, BaseException)]
+        cur = nxt[0] if nxt else (cur.__cause__ or cur.__context__)
+    return "read timed out" in str(exc).lower()
+
+
 class NLEError(Exception):
     pass
 
@@ -46,6 +73,7 @@ class NLEUnsupported(NLEError):
 
 # --------------------------------------------------------------------- local
 class LocalClient:
+    SSE_IDLE_TIMEOUT = 600  # seconds of silence before a quiet reconnect
     supports_events = True
     supports_eco_temps = True
     supports_hot_water_boost = True
@@ -232,17 +260,23 @@ class LocalClient:
 
     def _sse_loop(self, on_serial, on_state):
         backoff = 2
+        quiet = False  # reconnecting after an idle timeout, not a failure
         while not self._sse_stop.is_set():
             try:
-                # The server sends nothing while idle, so a long read timeout
-                # just means "quiet house" - reconnect silently.
-                with requests.get(self.base + "/api/events", stream=True, timeout=(5, 600),
+                # The server sends nothing while idle, so a read timeout just
+                # means "quiet house" - reconnect silently.
+                with requests.get(self.base + "/api/events", stream=True,
+                                  timeout=(5, self.SSE_IDLE_TIMEOUT),
                                   headers={"Accept": "text/event-stream",
                                            "User-Agent": USER_AGENT}) as resp:
                     self._sse_resp = resp
                     if resp.status_code != 200:
                         raise NLEError(f"events HTTP {resp.status_code}")
-                    on_state(True, "event stream connected")
+                    if quiet:
+                        self.logger.debug("event stream: idle reconnect")
+                    else:
+                        on_state(True, "event stream connected")
+                    quiet = False
                     backoff = 2
                     for line in resp.iter_lines(decode_unicode=True):
                         if self._sse_stop.is_set():
@@ -261,10 +295,14 @@ class LocalClient:
                         on_state(False, "event stream closed by server; reconnecting")
                         self._sse_stop.wait(2)
             except requests.exceptions.ReadTimeout:
+                quiet = True
                 continue
             except Exception as exc:  # noqa: BLE001
                 if self._sse_stop.is_set():
                     break
+                if _is_idle_timeout(exc):
+                    quiet = True
+                    continue
                 on_state(False, f"event stream lost ({exc.__class__.__name__}); retry in {backoff}s")
                 self._sse_stop.wait(backoff)
                 backoff = min(backoff * 2, 300)
