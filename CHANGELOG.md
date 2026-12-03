@@ -1,6 +1,11 @@
 # Changelog
 
-Versions use the date format YYYY.MM.DD.NNN from here on.
+Versions use the Indigo Plugin Store format (8 characters max, e.g. 1.00.0) from 1.00.0
+onwards. Releases 2026.11.29.001 and 2026.12.01.001 used a date format.
+
+## 1.00.0
+- Renumbered for the Indigo Plugin Store, which accepts version numbers of up to 8
+  characters. The code is the same as 2026.12.01.001.
 
 ## 2026.12.01.001
 - Fix: "event stream lost (ConnectionError); retry in 2s" warnings every 10 minutes on
