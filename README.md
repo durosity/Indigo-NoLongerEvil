@@ -41,6 +41,12 @@ thermostat controls, control pages and HomeKit bridges. It provides the followin
 Capabilities (cool, fan) are read from the thermostat, so a UK heat-only setup won't show
 cooling or fan controls.
 
+**Heat and cool setpoints:** a Nest keeps one target temperature for Heat or Cool mode
+and a separate low/high pair for Heat·Cool. In Heat mode, the heat setpoint is the live
+target and the cool setpoint is the Heat·Cool upper limit, so setting it never changes the
+heating temperature. Cool mode works the other way round, and in Heat·Cool both setpoints
+are live and kept at least 1.5 °C (3 °F) apart.
+
 **°C or °F:** each thermostat device has a *Temperatures in* setting. The default is the
 same unit as the thermostat's own display; you can also force °C or °F. All temperature
 states, setpoints and action values use that unit. In °F, setpoints step in whole degrees
@@ -111,7 +117,7 @@ python3 tools/nest_simulator.py --server http://127.0.0.1:8000
 # a second thermostat
 python3 tools/nest_simulator.py --server http://127.0.0.1:9543 --serial 02AA01AB01234599 --name Landing
 ```
-Add `--fahrenheit` for a thermostat displaying °F, and `--unwired` to mimic a unit on the
+Add `--heat-cool` for a system with cooling, `--fahrenheit` for a thermostat displaying °F, and `--unwired` to mimic a unit on the
 bench, with power only, wiring error E25, `can_heat` false and a non-Heat Link unit's hot
 water fields. Add `--heat-link` to include the documented hot water fields. It also adds one made-up
 "undocumented" field and obeys hot water boosts, so you can try the hot water states, the

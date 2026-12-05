@@ -36,7 +36,7 @@ import requests
 
 class FakeNest:
     def __init__(self, server, serial, name, tick, heat_link=False, fahrenheit=False,
-                 unwired=False):
+                 unwired=False, heat_cool=False):
         self.server = server.rstrip("/")
         self.serial = serial
         self.tick = tick
@@ -103,6 +103,11 @@ class FakeNest:
         }
         if unwired:
             self.shared["can_heat"] = False
+        if heat_cool:
+            # US-style system with AC: Heat, Cool and Heat-Cool modes
+            for bucket in (self.shared, self.device):
+                bucket["can_cool"] = True
+            self.shared.update({"target_temperature_low": 20.0, "target_temperature_high": 24.0})
         self.eco = False
         self.stop = threading.Event()
 
@@ -247,11 +252,13 @@ def main():
     p.add_argument("--tick", type=float, default=10.0, help="seconds per physics step")
     p.add_argument("--heat-link", action="store_true", help="add UK/EU Heat Link hot water fields")
     p.add_argument("--fahrenheit", action="store_true", help="thermostat display set to °F")
+    p.add_argument("--heat-cool", action="store_true",
+                   help="system with cooling too (Heat, Cool and Heat-Cool modes)")
     p.add_argument("--unwired", action="store_true",
                    help="bench unit: no heating wires (can_heat false, E25), US hot water fields")
     a = p.parse_args()
     nest = FakeNest(a.server, a.serial, a.name, a.tick, heat_link=a.heat_link,
-                    fahrenheit=a.fahrenheit, unwired=a.unwired)
+                    fahrenheit=a.fahrenheit, unwired=a.unwired, heat_cool=a.heat_cool)
     try:
         nest.run()
     except KeyboardInterrupt:

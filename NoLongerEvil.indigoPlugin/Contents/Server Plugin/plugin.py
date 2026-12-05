@@ -87,6 +87,34 @@ def round_setpoint(value, unit):
     return float(round(float(value))) if unit == "F" else _round_half(value)
 
 
+RANGE_GAP_C = 1.5  # minimum Heat-Cool gap a Nest accepts (about 3 °F)
+
+
+def _primary_role(caps):
+    """Which side the single target belongs to when the mode is "off"."""
+    caps = caps or {}
+    return "cool" if caps.get("can_cool") and not caps.get("can_heat") else "heat"
+
+
+def setpoint_role(mode, which, primary="heat"):
+    """Where an Indigo heat/cool setpoint lives on a Nest in this mode.
+
+    A Nest has ONE target_temperature, used in Heat mode or Cool mode, plus a
+    separate low/high pair used only in Heat-Cool. So in Heat mode the heat
+    setpoint is the target and the cool setpoint is the Heat-Cool upper limit
+    (and the reverse in Cool mode). Writing a cool setpoint to the target while
+    heating would change the heating temperature - issue #3.
+    Returns "target" or "range".
+    """
+    if mode == "range":
+        return "range"
+    if mode == "cool":
+        return "target" if which == "cool" else "range"
+    if mode in ("heat", "emergency"):
+        return "target" if which == "heat" else "range"
+    return "target" if which == primary else "range"  # off
+
+
 # States that only exist while their Indigo capability prop is on
 CAP_STATES = {"setpointCool": "SupportsCoolSetpoint", "hvacFanMode": "SupportsHvacFanMode",
               "setpointHeat": "SupportsHeatSetpoint"}
@@ -118,6 +146,7 @@ class Plugin(indigo.PluginBase):
         self._lock = threading.Lock()
         self.capture = None  # active Capture, at most one
         self._hw_noted = set()  # (dev id, field) undocumented fields already logged
+        self._sp = {}  # dev id -> {"mode", "low", "high", "primary"}, all °C, from the last status
 
     # ---------------------------------------------------------- lifecycle
     def _apply_log_level(self):
@@ -466,12 +495,10 @@ class Plugin(indigo.PluginBase):
         available = st.get("is_available")
         online = True if available is None else bool(available)
 
-        if mode == "range":
-            heat_sp, cool_sp = low, high
-        elif mode == "cool":
-            heat_sp, cool_sp = None, target
-        else:  # heat, emergency, off
-            heat_sp, cool_sp = target, None
+        primary = _primary_role(st.get("capabilities"))
+        self._sp[dev.id] = {"mode": mode, "low": low, "high": high, "primary": primary}
+        heat_sp = target if setpoint_role(mode, "heat", primary) == "target" else low
+        cool_sp = target if setpoint_role(mode, "cool", primary) == "target" else high
 
         hvac_mode = {
             "off": indigo.kHvacMode.Off,
@@ -707,15 +734,7 @@ class Plugin(indigo.PluginBase):
             else:
                 new = current - action.actionValue
             new = round_setpoint(new, unit)
-            new_c = from_display(new, unit)
-            if mode == "range":
-                high_c = from_display(dev.states.get("setpointCool") or new + 3, unit)
-                func = lambda c, s: c.set_range(s, new_c, high_c)  # noqa: E731
-            else:
-                func = lambda c, s: c.set_heat_setpoint(s, new_c)  # noqa: E731
-            self._send(dev, f"heat setpoint {_temp_ui(new, unit)}", func,
-                       optimistic=[{"key": "setpointHeat", "value": new,
-                                    "uiValue": _temp_ui(new, unit)}])
+            self._send_setpoint(dev, "heat", new, unit)
 
         elif ta in (T.SetCoolSetpoint, T.IncreaseCoolSetpoint, T.DecreaseCoolSetpoint):
             unit = self._command_unit(dev)
@@ -729,15 +748,7 @@ class Plugin(indigo.PluginBase):
             else:
                 new = current - action.actionValue
             new = round_setpoint(new, unit)
-            new_c = from_display(new, unit)
-            if mode == "range":
-                low_c = from_display(dev.states.get("setpointHeat") or new - 3, unit)
-                func = lambda c, s: c.set_range(s, low_c, new_c)  # noqa: E731
-            else:
-                func = lambda c, s: c.set_cool_setpoint(s, new_c)  # noqa: E731
-            self._send(dev, f"cool setpoint {_temp_ui(new, unit)}", func,
-                       optimistic=[{"key": "setpointCool", "value": new,
-                                    "uiValue": _temp_ui(new, unit)}])
+            self._send_setpoint(dev, "cool", new, unit)
 
         elif ta == T.SetFanMode:
             value = "on" if action.actionMode == indigo.kFanMode.AlwaysOn else "auto"
@@ -748,6 +759,47 @@ class Plugin(indigo.PluginBase):
                     T.RequestTemperatures, T.RequestHumidities, T.RequestDeadbands,
                     T.RequestSetpoints):
             self._refresh_dev(dev)
+
+    def _send_setpoint(self, dev, which, new, unit):
+        """Send an Indigo heat/cool setpoint (display units) to the right Nest field."""
+        if which == "cool" and not dev.pluginProps.get("SupportsCoolSetpoint"):
+            self.logger.warning(f'"{dev.name}": cool setpoint ignored - this system '
+                                "doesn't report any cooling")
+            return
+        sp = self._sp.get(dev.id, {})
+        mode = sp.get("mode") or dev.states.get("nestMode", "")
+        primary = sp.get("primary", "heat")
+        new_c = from_display(new, unit)
+        key = "setpointHeat" if which == "heat" else "setpointCool"
+        label = f"{which} setpoint {_temp_ui(new, unit)}"
+        optimistic = [{"key": key, "value": new, "uiValue": _temp_ui(new, unit)}]
+
+        if setpoint_role(mode, which, primary) == "target":
+            setter = "set_heat_setpoint" if which == "heat" else "set_cool_setpoint"
+            self._send(dev, label, lambda c, s: getattr(c, setter)(s, new_c),
+                       optimistic=optimistic)
+            return
+
+        # Heat-Cool low/high: send the pair, keeping the other side and the gap
+        low_c, high_c = sp.get("low"), sp.get("high")
+        if which == "heat":
+            low_c = new_c
+            if high_c is None or high_c < low_c + RANGE_GAP_C:
+                high_c = low_c + RANGE_GAP_C
+        else:
+            high_c = new_c
+            if low_c is None or low_c > high_c - RANGE_GAP_C:
+                low_c = high_c - RANGE_GAP_C
+        low_c, high_c = round(low_c, 5), round(high_c, 5)
+        if mode != "range":
+            active = {"heat": "Heat", "cool": "Cool", "emergency": "Emergency heat",
+                      "off": "Off"}.get(mode, mode or "its current")
+            label += (f" (saved as the Heat·Cool {'lower' if which == 'heat' else 'upper'} "
+                      f"limit; the thermostat is in {active} mode, so its current target "
+                      "is unchanged)")
+        if self._send(dev, label, lambda c, s: c.set_range(s, low_c, high_c),
+                      optimistic=optimistic):
+            self._sp.setdefault(dev.id, {}).update(low=low_c, high=high_c)
 
     def actionControlUniversal(self, action, dev):
         if action.deviceAction == indigo.kUniversalAction.RequestStatus:
