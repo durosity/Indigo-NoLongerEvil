@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.00.2
+- Info.plist: `CFBundleVersion` is now `1.0.0`, the X.Y.Z form the Indigo Plugin Store
+  requires. It stays fixed; the plugin version lives only in `PluginVersion`. No code
+  changes.
+
 ## 1.00.1
 - Fix: setting the cool setpoint while the thermostat is in Heat mode changed the
   heating temperature, and vice versa in Cool mode (#3). A Nest has one target
@@ -17,8 +22,7 @@
 - A cool setpoint sent to a heat-only system is now ignored with a warning, instead of
   causing an Indigo "state key setpointCool not defined" error.
 - Simulator: `--heat-cool` for systems with cooling.
-- Info.plist: `CFBundleVersion` is fixed at `1.0`, as the Indigo Plugin Store expects.
-  The plugin version lives only in `PluginVersion`.
+- Info.plist: `CFBundleVersion` no longer tracks the plugin version.
 
 ## 1.00.0
 First Indigo Plugin Store release.
